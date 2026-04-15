@@ -1,0 +1,20 @@
+--- AZURE PRODUCTION ENVIRONMENT VARIABLES ---
+Instructions: Copy each Name and Value below into the 'Configuration > Application settings' tab in your Azure Portal.
+
+1. NAME: PORT
+   VALUE: 3100
+
+2. NAME: GCP_PROJECT_ID
+   VALUE: conversational-ai-493215
+
+3. NAME: GCP_LOCATION
+   VALUE: us-central1
+
+4. NAME: GEMINI_MODEL_ID
+   VALUE: gemini-live-2.5-flash-native-audio
+
+5. NAME: LOG_TRANSCRIPTS
+   VALUE: true
+
+6. NAME: GOOGLE_CREDS_JSON
+

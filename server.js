@@ -8,7 +8,7 @@ const fs = require('fs');
 const helmet = require('helmet');
 
 const app = express();
-app.use(helmet()); // Production-ready security headers
+app.use(helmet());
 
 const server = http.createServer(app);
 const wss = new WebSocket.Server({ server });
@@ -21,29 +21,43 @@ const LOCATION = process.env.GCP_LOCATION || 'us-central1';
 const MODEL_ID = process.env.GEMINI_MODEL_ID || 'gemini-live-2.5-flash-native-audio';
 const LOG_TRANSCRIPTS = process.env.LOG_TRANSCRIPTS !== 'false';
 
-// Runtime Credential Handling (for Azure/CI/CD)
-let keyFilePath = path.join(__dirname, 'swapna-conversational.json');
-
-if (!fs.existsSync(keyFilePath)) {
-    console.log('--- Production Mode: Reconstructing credentials from Environment ---');
-    const credsJson = process.env.GOOGLE_CREDS_JSON;
-    if (credsJson) {
+/**
+ * PRODUCTION AUTH HANDLER
+ * Handles direct credential injection and fixes newline mangling on Azure
+ */
+function getGoogleAuth() {
+    // 1. Check for JSON string in Environment (Best for Azure)
+    if (process.env.GOOGLE_CREDS_JSON) {
         try {
-            fs.writeFileSync(keyFilePath, credsJson);
-            console.log('✅ Credentials successfully reconstructed.');
+            const credentials = JSON.parse(process.env.GOOGLE_CREDS_JSON);
+            // Fix Azure/Cloud newline mangling in the private key
+            if (credentials.private_key) {
+                credentials.private_key = credentials.private_key.replace(/\\n/g, '\n');
+            }
+            console.log('✅ Using credentials from GOOGLE_CREDS_JSON env var');
+            return new GoogleAuth({
+                credentials,
+                scopes: ['https://www.googleapis.com/auth/cloud-platform'],
+            });
         } catch (err) {
-            console.error('❌ Failed to write credentials file:', err.message);
+            console.error('❌ Failed to parse GOOGLE_CREDS_JSON:', err.message);
         }
-    } else {
-        console.error('❌ CRITICAL: No credentials file found and GOOGLE_CREDS_JSON is missing!');
     }
+
+    // 2. Fallback to local file (Best for Local Dev)
+    const keyFile = path.join(__dirname, 'swapna-conversational.json');
+    if (fs.existsSync(keyFile)) {
+        console.log('✅ Using credentials from local swapna-conversational.json');
+        return new GoogleAuth({
+            keyFile,
+            scopes: ['https://www.googleapis.com/auth/cloud-platform'],
+        });
+    }
+
+    throw new Error('No valid Google credentials found (check GOOGLE_CREDS_JSON or local file)');
 }
 
-// Auth helper
-const auth = new GoogleAuth({
-    keyFile: keyFilePath,
-    scopes: ['https://www.googleapis.com/auth/cloud-platform'],
-});
+const auth = getGoogleAuth();
 
 async function getAccessToken() {
     const client = await auth.getClient();
