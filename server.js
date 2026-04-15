@@ -4,22 +4,44 @@ const http = require('http');
 const WebSocket = require('ws');
 const { GoogleAuth } = require('google-auth-library');
 const path = require('path');
+const fs = require('fs');
+const helmet = require('helmet');
 
 const app = express();
+app.use(helmet()); // Production-ready security headers
+
 const server = http.createServer(app);
 const wss = new WebSocket.Server({ server });
 
 const PORT = process.env.PORT || 3100;
 
-// Configuration from your previous project
-const PROJECT_ID = 'conversational-ai-493215';
-const LOCATION = 'us-central1';
-const MODEL_ID = 'gemini-live-2.5-flash-native-audio';
-const KEY_FILE = path.join(__dirname, 'swapna-conversational.json');
+// --- Production Environment Configuration ---
+const PROJECT_ID = process.env.GCP_PROJECT_ID || 'conversational-ai-493215';
+const LOCATION = process.env.GCP_LOCATION || 'us-central1';
+const MODEL_ID = process.env.GEMINI_MODEL_ID || 'gemini-live-2.5-flash-native-audio';
+const LOG_TRANSCRIPTS = process.env.LOG_TRANSCRIPTS !== 'false';
+
+// Runtime Credential Handling (for Azure/CI/CD)
+let keyFilePath = path.join(__dirname, 'swapna-conversational.json');
+
+if (!fs.existsSync(keyFilePath)) {
+    console.log('--- Production Mode: Reconstructing credentials from Environment ---');
+    const credsJson = process.env.GOOGLE_CREDS_JSON;
+    if (credsJson) {
+        try {
+            fs.writeFileSync(keyFilePath, credsJson);
+            console.log('✅ Credentials successfully reconstructed.');
+        } catch (err) {
+            console.error('❌ Failed to write credentials file:', err.message);
+        }
+    } else {
+        console.error('❌ CRITICAL: No credentials file found and GOOGLE_CREDS_JSON is missing!');
+    }
+}
 
 // Auth helper
 const auth = new GoogleAuth({
-    keyFile: KEY_FILE,
+    keyFile: keyFilePath,
     scopes: ['https://www.googleapis.com/auth/cloud-platform'],
 });
 
@@ -52,13 +74,13 @@ function resample24kTo16k(buffer) {
     return out;
 }
 
-app.get('/', (req, res) => res.send('Gemini Live Bridge (Sara) is Running.'));
+app.get('/', (req, res) => res.send('Gemini Live Production Bridge (Sara) is Operational.'));
 
 /**
  * Exotel WebSocket Bridge to Gemini Live
  */
 wss.on('connection', async (exotelWs) => {
-    console.log('\n--- Call Connected ---');
+    console.log('\n--- Incoming Call Connected ---');
     
     let geminiWs = null;
     let streamSid = null;
@@ -94,9 +116,9 @@ wss.on('connection', async (exotelWs) => {
 You are Sara, a warm and helpful AI phone assistant.
 The moment the call connects, greet the caller immediately with:
 "Hi! I'm Sara, your AI assistant. How can I help you today?"
-Keep every response brief and conversational — this is a live phone call.
-Never use bullet points, numbered lists, or markdown formatting.
-Speak only in clear, natural sentences as if talking to a person.
+Keep every response brief and conversational.
+Never use bullet points or markdown formatting.
+Speak only in natural sentences.
 If the caller speaks while you are talking, stop immediately and listen.
 `
                         }]
@@ -110,7 +132,7 @@ If the caller speaks while you are talking, stop immediately and listen.
             try {
                 const response = JSON.parse(data);
                 
-                // 1. Audio Output processing
+                // 1. Audio Processing
                 if (response.serverContent && response.serverContent.modelTurn) {
                     const parts = response.serverContent.modelTurn.parts;
                     for (const part of parts) {
@@ -129,20 +151,18 @@ If the caller speaks while you are talking, stop immediately and listen.
                     }
                 }
 
-                // 2. Transcript Logging (User & AI)
-                const transcript = response.serverContent?.outputTranscription?.text;
-                if (transcript) {
-                    console.log(`Sara  : ${transcript.trim()}`);
-                }
+                // 2. Production Logging: Full Transcripts
+                if (LOG_TRANSCRIPTS) {
+                    const aiText = response.serverContent?.outputTranscription?.text;
+                    if (aiText) console.log(`Sara : ${aiText.trim()}`);
 
-                const userTranscript = response.serverContent?.inputTranscription?.text;
-                if (userTranscript) {
-                    console.log(`User  : ${userTranscript.trim()}`);
+                    const userText = response.serverContent?.inputTranscription?.text;
+                    if (userText) console.log(`User : ${userText.trim()}`);
                 }
                 
                 // 3. Greeting Trigger
                 if (response.setupComplete) {
-                    console.log('Setup Complete — Starting Session');
+                    console.log('Session Initialized — Waiting for Audio');
                     geminiWs.send(JSON.stringify({
                         clientContent: {
                             turns: [{
@@ -153,22 +173,17 @@ If the caller speaks while you are talking, stop immediately and listen.
                         }
                     }));
                 }
-            } catch (err) {
-                // Secondary parsing
-            }
+            } catch (err) { }
         });
 
         geminiWs.on('error', (err) => console.error('Gemini Stream Error:', err.message));
 
         geminiWs.on('close', (code, reason) => {
-            console.log(`Gemini Link Ended (${code})`);
-            if (exotelWs.readyState === WebSocket.OPEN) {
-                // We keep Exotel open if it was a clean close, or let the human hang up
-            }
+            console.log(`Gemini Link Closed (${code})`);
         });
 
     } catch (err) {
-        console.error('Failed to link Gemini Engine:', err.message);
+        console.error('Failed to Initialize Gemini Session:', err.message);
     }
 
     exotelWs.on('message', (message) => {
@@ -178,7 +193,6 @@ If the caller speaks while you are talking, stop immediately and listen.
                 streamSid = data.stream_sid || data.start.streamSid;
                 console.log(`Call Started: SID ${streamSid}`);
             } else if (data.event === 'media' && geminiWs && geminiWs.readyState === WebSocket.OPEN) {
-                // [PROTOCOL FIX]: Use media_chunks (or mediaChunks) as per Gemini Bidi Spec
                 geminiWs.send(JSON.stringify({
                     realtimeInput: {
                         mediaChunks: [{
@@ -188,7 +202,7 @@ If the caller speaks while you are talking, stop immediately and listen.
                     }
                 }));
             } else if (data.event === 'stop') {
-                console.log('Exotel requested Stop (Human Hung Up)');
+                console.log('Human Disconnected');
                 if (geminiWs) geminiWs.close();
             }
         } catch (err) {
@@ -197,11 +211,13 @@ If the caller speaks while you are talking, stop immediately and listen.
     });
 
     exotelWs.on('close', () => {
-        console.log('--- Call Disconnected ---');
+        console.log('--- Bridge Connection Terminated ---');
         if (geminiWs) geminiWs.close();
     });
 });
 
 server.listen(PORT, () => {
-    console.log(`\n✅ Gemini Live Bridge (Sara) Running on Port ${PORT}`);
+    console.log(`\n🚀 Gemini Production Bridge Operational`);
+    console.log(`Port    : ${PORT}`);
+    console.log(`Project : ${PROJECT_ID}`);
 });
